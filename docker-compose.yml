@@ -1,0 +1,96 @@
+# Local stack:
+#   object store (SeaweedFS, S3 API) -> pipeline (Spark) -> warehouse (PostgreSQL) -> dashboard (Streamlit)
+# Optional orchestration profile: Airflow, launching one pipeline container per stage.
+#
+#   docker compose up -d object-store warehouse dashboard
+#   docker compose run --rm pipeline generate
+#   docker compose run --rm pipeline run
+#   docker compose --profile airflow up -d
+
+name: finpipe
+
+x-pipeline-env: &pipeline-env
+  SOURCE_DIR: /data/source
+  LAKE_ROOT: s3a://lake
+  S3_ENDPOINT: http://object-store:8333
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-finpipe}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-finpipe-dev-secret}
+  PG_HOST: warehouse
+  PG_PORT: "5432"
+  PG_DB: warehouse
+  PG_USER: postgres
+  PG_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+
+services:
+  object-store:
+    image: chrislusf/seaweedfs:4.55
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=1024
+    volumes:
+      - ./docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - lake:/data
+    ports: ["8333:8333"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status || exit 1"]
+      interval: 5s
+      retries: 30
+
+  warehouse:
+    image: postgres:16.9-bookworm
+    environment:
+      POSTGRES_DB: warehouse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes: [warehouse:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d warehouse"]
+      interval: 5s
+      retries: 30
+
+  pipeline:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    image: finpipe:latest
+    environment: *pipeline-env
+    volumes: [source:/data/source]
+    depends_on:
+      object-store: { condition: service_healthy }
+      warehouse: { condition: service_healthy }
+    profiles: [jobs]
+
+  dashboard:
+    image: finpipe:latest
+    build: { context: ., dockerfile: docker/Dockerfile }
+    entrypoint: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    command: []
+    environment: *pipeline-env
+    ports: ["8501:8501"]
+    depends_on:
+      warehouse: { condition: service_healthy }
+
+  # Orchestration (optional) ------------------------------------------------
+  docker-proxy:
+    # Airflow talks to Docker through this proxy instead of mounting the socket directly.
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    environment: { CONTAINERS: 1, IMAGES: 1, POST: 1, INFO: 1 }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    profiles: [airflow]
+
+  airflow:
+    image: apache/airflow:3.3.2-python3.12
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"  # local only: no login
+      DOCKER_HOST: tcp://docker-proxy:2375
+      FINPIPE_IMAGE: finpipe:latest
+      FINPIPE_NETWORK: finpipe_default
+      FINPIPE_SOURCE_VOLUME: finpipe_source
+      <<: *pipeline-env
+    volumes: [./airflow/dags:/opt/airflow/dags:ro]
+    ports: ["8080:8080"]
+    depends_on: [docker-proxy, object-store, warehouse]
+    profiles: [airflow]
+
+volumes:
+  lake:
+  warehouse:
+  source:

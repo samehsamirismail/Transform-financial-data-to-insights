@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "finpipe",
+      "credentials": [{ "accessKey": "finpipe", "secretKey": "finpipe-dev-secret" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
