@@ -310,7 +310,7 @@ Then open:
 
 Run single stages or new batches with `docker compose run --rm pipeline <command>`. For example, `docker compose run --rm pipeline run` processes a new batch.
 
-The first build downloads the Hadoop S3 connector and the AWS SDK into the image. This takes a few minutes and makes the image large (over 1 GB), but later starts need no downloads.
+The first build downloads the Hadoop S3 connector and the AWS SDK into the image. This takes a few minutes and makes the image large (about 5 GB unpacked, mostly Spark, Java and the AWS SDK), but later starts need no downloads.
 
 ### Option 2: Airflow
 
